@@ -1,0 +1,19 @@
+[project]
+name = "site-monitor"
+version = "0.1.3"
+description = "Scheduled URL availability monitor with mihomo subscription proxy support and email notifications"
+requires-python = ">=3.11"
+dependencies = [
+	"httpx>=0.24.0",
+	"python-dotenv>=1.0.0",
+]
+
+[dependency-groups]
+dev = [
+	"pytest>=7.4.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = ["-v"]

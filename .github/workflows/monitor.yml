@@ -1,0 +1,108 @@
+name: 定时访问监控
+
+on:
+  schedule:
+    # 默认每 5 分钟检测一次（GitHub Actions 使用 UTC，最小间隔 5 分钟）
+    # 如需调整频率：每 15 分钟改为 '*/15 * * * *'，每 30 分钟改为 '*/30 * * * *'，每小时改为 '0 * * * *'
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      force_notify:
+        description: 若当前可访问，忽略防重复状态强制发送一次邮件（用于测试）
+        required: false
+        default: false
+        type: boolean
+      notify_on_failure:
+        description: 即使当前不可访问也发送一封测试邮件（用于验证邮箱配置）
+        required: false
+        default: false
+        type: boolean
+      skip_proxy:
+        description: 跳过订阅代理，直接从 GitHub Actions 访问目标
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: site-monitor-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    name: 检测站点并通知
+    runs-on: ubuntu-latest
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUNBUFFERED: 1
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
+        with:
+          version: "latest"
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: 缓存依赖
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/uv
+          key: ${{ runner.os }}-uv-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-uv-
+
+      - name: 安装依赖
+        run: uv sync --no-dev
+
+      - name: 恢复监控状态缓存
+        uses: actions/cache/restore@v5
+        with:
+          path: monitor_state.json
+          key: monitor-state-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            monitor-state-${{ github.ref_name }}-
+            monitor-state-
+
+      - name: 启动订阅代理 (mihomo)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.skip_proxy == 'true') }}
+        env:
+          PROXY_SUBSCRIPTION_URL: ${{ secrets.PROXY_SUBSCRIPTION_URL }}
+          PROXY_TEST_URL: https://www.google.com/generate_204
+          MIHOMO_VERSION: v1.19.27
+          # 配置了订阅但代理启动失败时直接失败，避免误走直连
+          PROXY_REQUIRED: true
+          PROXY_GROUP: MONITOR
+        run: bash scripts/setup_mihomo_proxy.sh
+
+      - name: 执行定时检测
+        env:
+          MONITOR_URL: ${{ secrets.MONITOR_URL || vars.MONITOR_URL }}
+          MONITOR_TIMEOUT_SECONDS: ${{ vars.MONITOR_TIMEOUT_SECONDS }}
+          EXPECTED_KEYWORD: ${{ vars.EXPECTED_KEYWORD }}
+          EXPECTED_STATUS_CODES: ${{ vars.EXPECTED_STATUS_CODES }}
+          NOTIFY_MODE: ${{ vars.NOTIFY_MODE }}
+          FORCE_NOTIFY: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_notify == 'true' && 'true' || 'false' }}
+          NOTIFY_ON_FAILURE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.notify_on_failure == 'true' && 'true' || 'false' }}
+          PROXY_NODE_FILTER: ${{ vars.PROXY_NODE_FILTER }}
+          PROXY_NODE_EXCLUDE: ${{ vars.PROXY_NODE_EXCLUDE }}
+          PROXY_MAX_ATTEMPTS: ${{ vars.PROXY_MAX_ATTEMPTS }}
+          EMAIL_USER: ${{ secrets.EMAIL_USER }}
+          EMAIL_PASS: ${{ secrets.EMAIL_PASS }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          CUSTOM_SMTP_SERVER: ${{ secrets.CUSTOM_SMTP_SERVER }}
+          CUSTOM_SMTP_PORT: ${{ secrets.CUSTOM_SMTP_PORT }}
+        run: uv run python monitor.py
+
+      - name: 停止代理
+        if: always()
+        run: bash scripts/stop_mihomo_proxy.sh
+
+      - name: 保存监控状态缓存
+        if: always() && hashFiles('monitor_state.json') != ''
+        uses: actions/cache/save@v5
+        with:
+          path: monitor_state.json
+          key: monitor-state-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
