@@ -76,7 +76,6 @@ if [[ "${index}" -eq 0 ]]; then
 	echo "[WARN] PROXY_SUBSCRIPTION_URL contains no usable URL, skip proxy setup"
 	fail_or_skip
 fi
-echo "[INFO] ${index} subscription(s) configured"
 
 cat > config.yaml <<EOF
 mixed-port: ${PROXY_PORT}
@@ -120,7 +119,7 @@ gunzip -f "${ARCHIVE}"
 chmod +x "mihomo-linux-amd64-${MIHOMO_VERSION}"
 MIHOMO_BIN="${PROXY_DIR}/mihomo-linux-amd64-${MIHOMO_VERSION}"
 
-echo "[INFO] Starting mihomo on 127.0.0.1:${PROXY_PORT} (API 127.0.0.1:${PROXY_API_PORT})..."
+echo "[INFO] Starting mihomo..."
 nohup "${MIHOMO_BIN}" -d "${PROXY_DIR}" -f config.yaml > mihomo.log 2>&1 &
 echo $! > mihomo.pid
 
@@ -137,8 +136,7 @@ for attempt in $(seq 1 45); do
 done
 
 if [[ "${READY}" != "true" ]]; then
-	echo "[FAILED] Proxy health check failed for ${PROXY_TEST_URL}"
-	tail -n 30 mihomo.log || true
+	echo "[FAILED] Proxy health check failed"
 	stop_mihomo
 	fail_or_skip
 fi
@@ -146,15 +144,19 @@ fi
 GROUP_JSON="$(curl -fsS --max-time 10 -H "Authorization: Bearer ${PROXY_API_SECRET}" \
 	"${API_URL}/proxies/${PROXY_GROUP}" 2>/dev/null || true)"
 if [[ -z "${GROUP_JSON}" ]]; then
-	echo "[FAILED] mihomo API is not reachable at ${API_URL} or group ${PROXY_GROUP} is missing"
-	tail -n 30 mihomo.log || true
+	echo "[FAILED] mihomo API is not reachable or proxy group is missing"
 	stop_mihomo
 	fail_or_skip
 fi
-NODE_COUNT="$(printf '%s' "${GROUP_JSON}" \
-	| python3 -c 'import json, sys; print(len(json.load(sys.stdin).get("all", [])))' 2>/dev/null || echo "?")"
 
-echo "[SUCCESS] Proxy is ready: ${PROXY_URL}, API: ${API_URL}, group ${PROXY_GROUP} has ${NODE_COUNT} member(s)"
+echo "[SUCCESS] Proxy is ready"
+if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+	echo "::add-mask::${PROXY_URL}"
+	echo "::add-mask::${API_URL}"
+	if [[ "${PROXY_GROUP}" != "MONITOR" ]]; then
+		echo "::add-mask::${PROXY_GROUP}"
+	fi
+fi
 if [[ -n "${GITHUB_ENV:-}" ]]; then
 	{
 		echo "MONITOR_PROXY_URL=${PROXY_URL}"

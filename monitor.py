@@ -1,4 +1,4 @@
-"""定时监控目标 URL 可访问性，支持通过 mihomo 订阅节点轮换访问，可访问时发送邮件通知。"""
+"""定时监控目标 URL 可访问性，支持通过 mihomo 轮换节点，在首次连通、断线和恢复时发送邮件。"""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
 	try:
 		return max(minimum, int(raw))
 	except ValueError:
-		print(f'[WARN] Invalid {name}="{raw}", using {default}')
+		print(f'[WARN] Invalid {name}, using {default}')
 		return default
 
 
@@ -52,7 +52,7 @@ def _env_float(name: str, default: float, *, minimum: float = 1.0) -> float:
 	try:
 		return max(minimum, float(raw))
 	except ValueError:
-		print(f'[WARN] Invalid {name}="{raw}", using {default}')
+		print(f'[WARN] Invalid {name}, using {default}')
 		return default
 
 
@@ -67,7 +67,7 @@ def parse_status_codes(raw: str | None) -> set[int] | None:
 		try:
 			codes.add(int(item))
 		except ValueError:
-			print(f'[WARN] Ignore invalid status code "{item}" in EXPECTED_STATUS_CODES')
+			print('[WARN] Ignore invalid status code in EXPECTED_STATUS_CODES')
 	return codes or None
 
 
@@ -222,16 +222,11 @@ def run_check(config: MonitorConfig, *, preferred_node: str | None = None) -> Ch
 						node_name='AUTO',
 					)
 
-				selected = candidates[: config.max_attempts]
-				print(f'[INFO] 候选节点共 {len(candidates)} 个，本次最多依次尝试 {len(selected)} 个')
-
 				last_result = CheckResult(reachable=False, error='未执行任何节点检测')
-				for index, node in enumerate(selected, start=1):
-					print(f'[INFO] [{index}/{len(selected)}] 切换节点: {node}')
+				for node in candidates[: config.max_attempts]:
 					try:
 						ctrl.select_node(config.proxy_group, node)
 					except Exception as exc:
-						print(f'[WARN] 切换节点 {node} 失败: {exc}')
 						last_result = CheckResult(reachable=False, node=node, error=f'切换节点失败: {exc}')
 						continue
 
@@ -244,15 +239,13 @@ def run_check(config: MonitorConfig, *, preferred_node: str | None = None) -> Ch
 						node_name=node,
 					)
 					if result.reachable:
-						print(f'[SUCCESS] 通过节点 [{node}] 访问成功: HTTP {result.status_code} ({result.elapsed_ms}ms)')
 						return result
 
-					print(f'[INFO] 节点 [{node}] 访问失败: {result.error}')
 					last_result = result
 
 				return last_result
-		except Exception as exc:
-			print(f'[WARN] mihomo 控制 API 调用失败 ({exc})，回退为当前代理出口检测')
+		except Exception:
+			print('[WARN] mihomo 控制 API 调用失败，回退为当前代理出口检测')
 			return check_once(
 				config.url,
 				proxy_url=config.proxy_url,
@@ -263,7 +256,6 @@ def run_check(config: MonitorConfig, *, preferred_node: str | None = None) -> Ch
 			)
 
 	if config.proxy_url:
-		print(f'[INFO] 通过代理 {config.proxy_url} 检测 {config.url}')
 		return check_once(
 			config.url,
 			proxy_url=config.proxy_url,
@@ -273,7 +265,6 @@ def run_check(config: MonitorConfig, *, preferred_node: str | None = None) -> Ch
 			node_name='PROXY',
 		)
 
-	print(f'[INFO] 未配置代理，直连检测 {config.url}')
 	return check_once(
 		config.url,
 		proxy_url=None,
@@ -284,9 +275,12 @@ def run_check(config: MonitorConfig, *, preferred_node: str | None = None) -> Ch
 	)
 
 
-def build_email_message(config: MonitorConfig, result: CheckResult, checked_at: str) -> tuple[str, str]:
+def build_email_message(
+	config: MonitorConfig, result: CheckResult, checked_at: str, *, recovered: bool = False
+) -> tuple[str, str]:
 	host = urlparse(config.url).netloc or config.url
-	title = f'[站点可访问] {host} 已可正常访问 (HTTP {result.status_code})'
+	label = '站点已恢复' if recovered else '站点可访问'
+	title = f'[{label}] {host} 已可正常访问 (HTTP {result.status_code})'
 	lines = [
 		'定时监控检测到目标站点已可访问：',
 		'',
@@ -302,11 +296,14 @@ def build_email_message(config: MonitorConfig, result: CheckResult, checked_at: 
 	return title, '\n'.join(lines)
 
 
-def build_failure_email_message(config: MonitorConfig, result: CheckResult, checked_at: str) -> tuple[str, str]:
+def build_failure_email_message(
+	config: MonitorConfig, result: CheckResult, checked_at: str, *, test: bool = False
+) -> tuple[str, str]:
 	host = urlparse(config.url).netloc or config.url
-	title = f'[测试/不可访问] {host} 当前无法访问'
+	label = '测试/不可访问' if test else '站点不可访问'
+	title = f'[{label}] {host} 当前无法访问'
 	lines = [
-		'本次为不可访问测试通知（邮件配置正常）：',
+		'本次为不可访问测试通知（邮件配置正常）。' if test else '定时监控检测到原本可访问的站点现已无法访问。',
 		'',
 		f'目标地址: {config.url}',
 		f'状态码:   {result.status_code if result.status_code is not None else "无响应"}',
@@ -322,44 +319,52 @@ def main() -> int:
 	config = MonitorConfig.from_env()
 	now_str = datetime.now(BEIJING_TZ).strftime('%Y-%m-%d %H:%M:%S (UTC+8)')
 
-	print(f'[INFO] 开始检测目标: {config.url} | 通知模式: {config.notify_mode} | 时间: {now_str}')
+	print(f'[INFO] 开始检测 | 通知模式: {config.notify_mode} | 时间: {now_str}')
 
 	state = load_state(config.state_file)
 	result = run_check(config, preferred_node=state.last_node)
+	notify = should_notify(
+		state, reachable=result.reachable, mode=config.notify_mode, force_notify=config.force_notify
+	)
+	recovered = state.last_reachable is False and state.last_notified_at is not None
 
 	state.last_checked_at = now_str
 	state.last_reachable = result.reachable
 	state.last_status_code = result.status_code
 	state.last_error = result.error
+	state.outage_notification_pending = False
 
 	if result.reachable:
 		state.last_node = result.node
-		print(f'[INFO] 站点可访问 (HTTP {result.status_code}, {result.elapsed_ms}ms, 节点: {result.node})')
+		print(f'[INFO] 站点可访问 (HTTP {result.status_code}, {result.elapsed_ms}ms)')
 
-		if should_notify(state, reachable=True, mode=config.notify_mode, force_notify=config.force_notify):
-			title, content = build_email_message(config, result, now_str)
+		if notify:
+			title, content = build_email_message(config, result, now_str, recovered=recovered)
 			try:
 				send_email(title, content)
 				print('[SUCCESS] 邮件通知已发送')
 				state.notified_for_current_up = True
 				state.last_notified_at = now_str
 			except Exception as exc:
-				print(f'[ERROR] 邮件发送失败: {exc}')
+				print(f'[ERROR] 邮件发送失败 ({type(exc).__name__})')
 				save_state(state, config.state_file)
 				return 1
 		else:
-			print(f'[INFO] 按通知策略 ({config.notify_mode}) 跳过重复发信（上次通知: {state.last_notified_at}）')
+			print(f'[INFO] 按通知策略 ({config.notify_mode}) 跳过重复发信')
 	else:
-		print(f'[INFO] 站点当前不可访问: {result.error}')
+		status = f'HTTP {result.status_code}' if result.status_code is not None else '无响应'
+		print(f'[INFO] 站点当前不可访问 ({status})')
 		# 重置当前周期的已通知标记，以便站点恢复时再次通知（on_recover 模式）
 		state.notified_for_current_up = False
-		if config.notify_on_failure:
-			title, content = build_failure_email_message(config, result, now_str)
+		if notify or config.notify_on_failure:
+			title, content = build_failure_email_message(config, result, now_str, test=not notify)
 			try:
 				send_email(title, content)
-				print('[SUCCESS] 不可访问测试邮件已发送')
+				print('[SUCCESS] 断线通知已发送' if notify else '[SUCCESS] 不可访问测试邮件已发送')
 			except Exception as exc:
-				print(f'[ERROR] 测试邮件发送失败: {exc}')
+				print(f'[ERROR] 邮件发送失败 ({type(exc).__name__})')
+				# 下次检测仍不可访问时重试断线通知，测试邮件不重试。
+				state.outage_notification_pending = notify
 				save_state(state, config.state_file)
 				return 1
 
@@ -368,4 +373,11 @@ def main() -> int:
 
 
 if __name__ == '__main__':
-	sys.exit(main())
+	try:
+		sys.exit(main())
+	except Exception as exc:
+		if not os.getenv('GITHUB_ACTIONS'):
+			raise
+		# 异常详情可能包含请求地址、节点名或服务端返回的原文。
+		print(f'[ERROR] 检测程序异常退出 ({type(exc).__name__})', file=sys.stderr)
+		sys.exit(1)

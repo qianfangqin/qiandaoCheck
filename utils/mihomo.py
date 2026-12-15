@@ -8,6 +8,8 @@ from urllib.parse import quote
 
 import httpx
 
+from utils.state import node_fingerprint
+
 DEFAULT_PROXY_GROUP = 'MONITOR'
 # 机场常把流量、到期时间等信息伪装成节点，默认排除
 DEFAULT_NODE_EXCLUDE = r'剩余|到期|过期|流量|官网|套餐|重置|订阅|expire|traffic|website'
@@ -23,8 +25,8 @@ def compile_pattern(raw: str | None, name: str = 'pattern') -> re.Pattern[str] |
 		return None
 	try:
 		return re.compile(raw.strip(), re.IGNORECASE)
-	except re.error as exc:
-		print(f'[WARN] Invalid regex in {name}: {exc}, ignoring')
+	except re.error:
+		print(f'[WARN] Invalid regex in {name}, ignoring')
 		return None
 
 
@@ -79,8 +81,8 @@ class MihomoController:
 			resp = self._client.get('/providers/proxies')
 			resp.raise_for_status()
 			data = resp.json()
-		except Exception as exc:
-			print(f'[WARN] Failed to list proxy providers: {exc}')
+		except Exception:
+			print('[WARN] Failed to list proxy providers')
 			return {}
 
 		providers = data.get('providers') if isinstance(data, dict) else None
@@ -158,6 +160,8 @@ class MihomoController:
 		candidates.sort(key=lambda item: (item[0], item[1]))
 		ordered = [name for _, _, name in candidates]
 
+		if preferred_node and preferred_node not in ordered and preferred_node.startswith('sha256:'):
+			preferred_node = next((name for name in ordered if node_fingerprint(name) == preferred_node), None)
 		if preferred_node and preferred_node in ordered:
 			ordered.remove(preferred_node)
 			ordered.insert(0, preferred_node)

@@ -1,10 +1,7 @@
 name: 定时访问监控
 
 on:
-  schedule:
-    # 默认每 5 分钟检测一次（GitHub Actions 使用 UTC，最小间隔 5 分钟）
-    # 如需调整频率：每 15 分钟改为 '*/15 * * * *'，每 30 分钟改为 '*/30 * * * *'，每小时改为 '0 * * * *'
-    - cron: '*/5 * * * *'
+  # 由外部定时服务（如 cron-job.org）调用 workflow_dispatch 触发
   workflow_dispatch:
     inputs:
       force_notify:
@@ -31,6 +28,7 @@ jobs:
   monitor:
     name: 检测站点并通知
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     env:
       PYTHONIOENCODING: utf-8
       PYTHONUNBUFFERED: 1
@@ -69,24 +67,23 @@ jobs:
         if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.skip_proxy == 'true') }}
         env:
           PROXY_SUBSCRIPTION_URL: ${{ secrets.PROXY_SUBSCRIPTION_URL }}
-          PROXY_TEST_URL: https://www.google.com/generate_204
           MIHOMO_VERSION: v1.19.27
           # 配置了订阅但代理启动失败时直接失败，避免误走直连
           PROXY_REQUIRED: true
-          PROXY_GROUP: MONITOR
         run: bash scripts/setup_mihomo_proxy.sh
 
       - name: 执行定时检测
         env:
-          MONITOR_URL: ${{ secrets.MONITOR_URL || vars.MONITOR_URL }}
+          # Actions 会在运行命令前显示步骤环境，站点和节点相关配置只从 Secrets 读取。
+          MONITOR_URL: ${{ secrets.MONITOR_URL }}
           MONITOR_TIMEOUT_SECONDS: ${{ vars.MONITOR_TIMEOUT_SECONDS }}
-          EXPECTED_KEYWORD: ${{ vars.EXPECTED_KEYWORD }}
+          EXPECTED_KEYWORD: ${{ secrets.EXPECTED_KEYWORD }}
           EXPECTED_STATUS_CODES: ${{ vars.EXPECTED_STATUS_CODES }}
           NOTIFY_MODE: ${{ vars.NOTIFY_MODE }}
           FORCE_NOTIFY: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_notify == 'true' && 'true' || 'false' }}
           NOTIFY_ON_FAILURE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.notify_on_failure == 'true' && 'true' || 'false' }}
-          PROXY_NODE_FILTER: ${{ vars.PROXY_NODE_FILTER }}
-          PROXY_NODE_EXCLUDE: ${{ vars.PROXY_NODE_EXCLUDE }}
+          PROXY_NODE_FILTER: ${{ secrets.PROXY_NODE_FILTER }}
+          PROXY_NODE_EXCLUDE: ${{ secrets.PROXY_NODE_EXCLUDE }}
           PROXY_MAX_ATTEMPTS: ${{ vars.PROXY_MAX_ATTEMPTS }}
           EMAIL_USER: ${{ secrets.EMAIL_USER }}
           EMAIL_PASS: ${{ secrets.EMAIL_PASS }}
